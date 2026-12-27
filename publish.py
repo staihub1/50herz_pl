@@ -109,14 +109,45 @@ def checked(key, new, old):
     return new
 
 
+def cache_weather(data):
+    """The local server reuses the 9-day hourly forecast across 15-minute releases.
+    Preserve the full coverage and the original retrieval time across ephemeral jobs.
+    """
+    prior = data.get('weatherContext') or {}
+    old = prior.get('hours') or {}
+    received = prior.get('asOf')
+    window = int(pse.now().timestamp()) // 10800
+    valid = received and old and int(pse.parse(received).timestamp()) // 10800 == window
+    if not valid:
+        try:
+            values, ts = outlook.weather_for(window)
+            if len(values) < 169:
+                raise ValueError('Incomplete hourly forecast')
+            prior = data['weatherContext'] = dict(asOf=ts, hours={pse.iso(k): v for k,v in values.items()})
+            print('ECMWF hourly', len(values), ts)
+        except Exception as err:
+            print('::warning::Weather provider unavailable', type(err).__name__, getattr(err,'code',''))
+    def saved_weather(_window):
+        if not prior.get('hours') or not prior.get('asOf'):
+            raise ValueError('No previous hourly file')
+        if pse.now() - pse.parse(prior['asOf']) > timedelta(hours=6):
+            raise ValueError('Using timestamped fallback only')
+        return {pse.parse(k): v for k,v in prior['hours'].items()}, prior['asOf']
+    outlook.weather_for = saved_weather
+
+
 def collect(data):
     save_inputs(data)
+    cache_weather(data)
     last = data['snap']
     def due(key):
         return outlook.floor(pse.now()) > outlook.floor(stamp(data[key], key))
+    recover_weather = (data.get('weatherContext') and
+                       any(s['id']=='weather' and s['status']=='error' for s in data['outlook']['sources']))
     jobs = dict(snap=update_snap, units=lambda: units.update(force=due('units')),
                 homePrices=lambda: home_prices.update(force=due('homePrices')),
-                outlook=outlook.update, weather=weather.update, siteWeather=weather_sites.update)
+                outlook=lambda: outlook.update(force=bool(recover_weather)),
+                weather=weather.update, siteWeather=weather_sites.update)
     if pse.now() - stamp(data['curtail'], 'curtail') >= curtailment.TTL:
         jobs['curtail'] = curtailment.update
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -138,6 +169,9 @@ def collect(data):
     print('PSE', snap['live']['ts'], len(snap['history']), snap['history'][-1]['ts'],
           {k: v['state'] for k, v in snap['sources'].items()}, flush=True)
     print('Forecast', data['outlook']['status'], data['outlook']['officialCounts'])
+    print('Weather slots',sum(bool(r.get('weather')) for r in data['outlook']['rows']))
+    if not any(s.get('status')=='ok' and s['id']=='weather' for s in data['outlook']['sources']):
+        print('::warning::Weather context is cached or incomplete')
     if snap['sources']['live']['state'] != 'ok':
         print('::warning::No recent live measurement')
     if snap['sources']['history']['state'] == 'error':
@@ -189,6 +223,8 @@ def main():
     seed_time = pse.parse(bundle['cloud']['published'])
     if '--initial' not in sys.argv:
         prior = previous()
+        if prior.get('weatherContext', {}).get('asOf','') > bundle.get('weatherContext', {}).get('asOf',''):
+            bundle['weatherContext'] = prior['weatherContext']
         for key in FILES:
             if stamp(prior[key], key) >= stamp(bundle[key], key):
                 bundle[key] = prior[key]
