@@ -2488,6 +2488,14 @@ html[data-theme=dark] .brand-home>.hz-light,html:not([data-theme=dark]) .brand-h
   #modes button{padding-inline:5px}
   #modes button[data-mode="renew"]{width:73px;flex-shrink:0}
 }
+/* Keep the fit button visible when the flow toggle and the sidebar coexist. */
+@media(min-width:931px) and (max-width:980px){
+  #modes button{padding-inline:3px;font-size:12px}
+  #modes button[data-mode="renew"]{width:62px}
+}
+@media(min-width:1241px) and (max-width:1290px){
+  #modes button{padding-inline:6px;gap:4px}
+}
 @media(max-width:680px){
   #modes{min-width:0;max-width:100%}
   #modes button{flex:1 0 auto;min-width:40px;padding-inline:3px}
